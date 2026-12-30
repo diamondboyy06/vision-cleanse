@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Bookmark,
@@ -19,7 +19,7 @@ import {
   UploadCloud,
   Zap,
 } from "lucide-react";
-import { uploadDatasetZip } from "../api";
+import { uploadCocoJson, uploadDatasetZip, type CleaningPreset } from "../api";
 import type { ScanRequest, ScanSource } from "../types";
 
 export interface SavedDatasetOption {
@@ -35,6 +35,8 @@ interface Props {
   isScanning: boolean;
   error: string;
   defaultReportDir: string;
+  defaultLang?: "vi" | "en" | "zh";
+  appliedPreset?: CleaningPreset | null;
   source: ScanSource;
   savedItems: SavedDatasetOption[];
   onSourceChange: (source: ScanSource) => void;
@@ -87,6 +89,8 @@ export default function ScanForm({
   isScanning,
   error,
   defaultReportDir,
+  defaultLang = "vi",
+  appliedPreset = null,
   source,
   savedItems,
   onSourceChange,
@@ -98,6 +102,8 @@ export default function ScanForm({
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<{ msg: string; kind: "ok" | "err" } | null>(null);
   const [cocoFileName, setCocoFileName] = useState("");
+  const [cocoPath, setCocoPath] = useState<string>("");
+  const [uploadingCoco, setUploadingCoco] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [preset, setPreset] = useState<PresetMode>("balanced");
@@ -118,10 +124,22 @@ export default function ScanForm({
   const [dhash, setDhash] = useState(PRESETS.balanced.dhash);
   const [nearMode, setNearMode] = useState<"or" | "and">(PRESETS.balanced.nearMode);
   const [hashAlgo, setHashAlgo] = useState<"md5" | "sha256">(PRESETS.balanced.hashAlgo);
-  const [lang, setLang] = useState<"vi" | "en" | "zh">("vi");
+  const [lang, setLang] = useState<"vi" | "en" | "zh">(defaultLang);
   const [minSize, setMinSize] = useState(32);
   const [yolo, setYolo] = useState(false);
   const [charts, setCharts] = useState(false);
+
+  useEffect(() => {
+    if (!appliedPreset) return;
+    setPhash(appliedPreset.phash_threshold);
+    setDhash(appliedPreset.dhash_threshold);
+    setNearMode(appliedPreset.near_mode);
+    setHashAlgo(appliedPreset.hash_algo);
+    setMinSize(appliedPreset.min_size);
+    setYolo(appliedPreset.yolo);
+    setCharts(appliedPreset.charts);
+    setShowAdvanced(true);
+  }, [appliedPreset]);
 
   const selectedSplits = Object.entries(splits)
     .filter(([, on]) => on)
@@ -138,7 +156,8 @@ export default function ScanForm({
     setHashAlgo(p.hashAlgo);
   };
 
-  const colabSnippet = `# Chạy trên Google Colab với Google Drive
+  const driveFolderComment = driveUrl.trim() ? `# Nguồn Drive: ${driveUrl.trim()}\n` : "";
+  const colabSnippet = `${driveFolderComment}# Chạy trên Google Colab với Google Drive
 !pip install -q vision-cleanse[charts]
 from google.colab import drive
 drive.mount('/content/drive')
@@ -181,6 +200,31 @@ drive.mount('/content/drive')
     }
   };
 
+  const handleCocoChange = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingCoco(true);
+    setUploadStatus(null);
+    try {
+      const res = await uploadCocoJson(file);
+      setCocoFileName(`${res.filename} (${res.images_count} ảnh)`);
+      setCocoPath(res.path);
+      setUploadStatus({
+        msg: `Đã đính kèm nhãn COCO "${res.filename}" (${res.images_count} mục ảnh).`,
+        kind: "ok",
+      });
+    } catch (err) {
+      setCocoFileName("");
+      setCocoPath("");
+      setUploadStatus({
+        msg: err instanceof Error ? err.message : "Tải lên tệp COCO .json thất bại.",
+        kind: "err",
+      });
+    } finally {
+      setUploadingCoco(false);
+      if (cocoInputRef.current) cocoInputRef.current.value = "";
+    }
+  };
+
   const handleRunPreview = () => {
     if (!activeRoot || selectedSplits.length === 0) return;
     onSubmit({
@@ -192,6 +236,7 @@ drive.mount('/content/drive')
       near_mode: nearMode,
       apply: false,
       report_dir: defaultReportDir.trim() || undefined,
+      coco_path: cocoPath || undefined,
       lang,
       min_size: minSize,
       yolo,
@@ -378,7 +423,7 @@ drive.mount('/content/drive')
                     <button
                       type="button"
                       onClick={() => void copyColab()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-200"
+                      className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-700"
                     >
                       {copiedColab ? (
                         <>
@@ -410,7 +455,7 @@ drive.mount('/content/drive')
                   type="file"
                   accept=".json"
                   className="hidden"
-                  onChange={(e) => setCocoFileName(e.target.files?.[0]?.name ?? "")}
+                  onChange={(e) => void handleCocoChange(e.target.files?.[0])}
                 />
 
                 {/* Zip Upload Dropzone */}
@@ -445,11 +490,20 @@ drive.mount('/content/drive')
                     </button>
                     <button
                       type="button"
+                      disabled={uploadingCoco}
                       onClick={() => cocoInputRef.current?.click()}
-                      className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:border-orange-300 hover:text-orange-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:border-orange-300 hover:text-orange-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                     >
-                      <FileJson className="h-4 w-4 text-orange-600" />
-                      {cocoFileName ? cocoFileName : "Đính kèm COCO .json (tùy chọn)"}
+                      {uploadingCoco ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-orange-600" />
+                      ) : (
+                        <FileJson className="h-4 w-4 text-orange-600" />
+                      )}
+                      {uploadingCoco
+                        ? "Đang tải nhãn COCO..."
+                        : cocoFileName
+                          ? cocoFileName
+                          : "Đính kèm COCO .json (tùy chọn)"}
                     </button>
                   </div>
 
@@ -493,9 +547,14 @@ dataset.zip
                       <pre className="rounded-lg bg-white p-3 dark:bg-slate-900">{`YOLO:
 dataset.zip
 ├── data.yaml
-├── train/ (images/, labels/)
-├── val/   (images/, labels/)
-└── test/  (images/, labels/)`}</pre>
+├── images/
+│   ├── train/
+│   ├── val/
+│   └── test/  (tùy chọn)
+└── labels/
+    ├── train/
+    ├── val/
+    └── test/  (tùy chọn)`}</pre>
                     </div>
                   )}
                 </div>
@@ -578,7 +637,7 @@ dataset.zip
                         className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
                           splits[sp]
                             ? "bg-orange-600 text-white shadow-sm"
-                            : "bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300"
+                            : "bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                         }`}
                       >
                         {sp}

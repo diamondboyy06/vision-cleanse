@@ -13,6 +13,7 @@ export type SidebarSection =
 
 export type TabId =
   | "stats"
+  | "gallery"
   | "scan"
   | "duplicates"
   | "conflicts"
@@ -83,6 +84,9 @@ export interface CleanReport {
   quarantine_dir?: string;
   manifest?: string;
   html_report?: string;
+  coco_sync?: Record<string, unknown>;
+  scan_id?: string;
+  gallery_indexed?: number;
   warnings?: string[];
 }
 
@@ -101,6 +105,8 @@ export interface ScanRequest {
   min_size: number;
   yolo: boolean;
   charts: boolean;
+  keeper_overrides?: Record<number, string>;
+  skip_removals?: string[];
 }
 
 export interface ScanResponse {
@@ -129,6 +135,7 @@ export interface DatasetCardData {
   downloads: number;
   stars: number;
   notebooks: number;
+  starred?: boolean;
   visibility?: "private" | "public";
   accessLevel?: "owner" | "editor" | "viewer";
   path?: string;
@@ -154,6 +161,7 @@ export interface ProfilePinnedItem {
 }
 
 export interface ProfileSocialLink {
+  id?: string;
   platform: string;
   label: string;
   url: string;
@@ -186,6 +194,7 @@ export interface UserProfileRecord {
   location: string;
   followers_count: number;
   following_count: number;
+  is_following?: boolean;
   datasets_count: number;
   posts_count: number;
   pinned_items: ProfilePinnedItem[];

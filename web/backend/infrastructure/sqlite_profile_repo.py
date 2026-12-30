@@ -11,6 +11,7 @@ from web.backend.domain.profile import (
     AchievementItem,
     ActivitySummary,
     PinnedItem,
+    ProfileConflictError,
     ProfileUpdate,
     SocialLink,
     UserProfileRecord,
@@ -38,6 +39,7 @@ class SqliteProfileRepository:
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(str(self._db_path), timeout=10.0)
         con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode = WAL;")
         con.execute("PRAGMA foreign_keys = ON;")
         return con
 
@@ -137,7 +139,7 @@ class SqliteProfileRepository:
 
                 social_rows = con.execute(
                     """
-                    SELECT platform, label, url
+                    SELECT id, platform, label, url
                     FROM user_social_links
                     WHERE user_id = ?
                     ORDER BY sort_order ASC
@@ -196,7 +198,7 @@ class SqliteProfileRepository:
                 for r in pinned_rows
             ],
             social_links=[
-                SocialLink(platform=r["platform"], label=r["label"], url=r["url"])
+                SocialLink(id=r["id"], platform=r["platform"], label=r["label"], url=r["url"])
                 for r in social_rows
             ],
             achievements=[
@@ -227,30 +229,35 @@ class SqliteProfileRepository:
         with self._lock:
             with contextlib.closing(self._connect()) as con:
                 existing = con.execute(
-                    "SELECT id FROM users WHERE id = ? AND status = 'active'",
+                    "SELECT id, COALESCE(email, '') AS email FROM users WHERE id = ? AND status = 'active'",
                     (user_id,),
                 ).fetchone()
                 if existing is None:
                     return None
 
-                if update.avatar_url is not None:
-                    con.execute(
-                        """
-                        UPDATE users
-                        SET display_name = ?, bio = ?, email = ?, avatar_url = ?, updated_at = datetime('now')
-                        WHERE id = ?
-                        """,
-                        (update.display_name, update.bio, update.email or None, update.avatar_url, user_id),
-                    )
-                else:
-                    con.execute(
-                        """
-                        UPDATE users
-                        SET display_name = ?, bio = ?, email = ?, updated_at = datetime('now')
-                        WHERE id = ?
-                        """,
-                        (update.display_name, update.bio, update.email or None, user_id),
-                    )
+                # Never silently wipe an existing email to NULL on empty string
+                next_email = update.email if update.email else (existing["email"] or None)
+                try:
+                    if update.avatar_url is not None:
+                        con.execute(
+                            """
+                            UPDATE users
+                            SET display_name = ?, bio = ?, email = ?, avatar_url = ?, updated_at = datetime('now')
+                            WHERE id = ?
+                            """,
+                            (update.display_name, update.bio, next_email, update.avatar_url, user_id),
+                        )
+                    else:
+                        con.execute(
+                            """
+                            UPDATE users
+                            SET display_name = ?, bio = ?, email = ?, updated_at = datetime('now')
+                            WHERE id = ?
+                            """,
+                            (update.display_name, update.bio, next_email, user_id),
+                        )
+                except sqlite3.IntegrityError as exc:
+                    raise ProfileConflictError("Email này đã được sử dụng bởi tài khoản khác.") from exc
                 con.execute(
                     """
                     INSERT INTO user_profiles (user_id, full_name, location, updated_at)

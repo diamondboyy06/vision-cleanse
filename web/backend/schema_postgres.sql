@@ -222,6 +222,28 @@ CREATE TABLE IF NOT EXISTS scan_health_findings (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS scan_gallery_items (
+    id          BIGSERIAL    PRIMARY KEY,
+    scan_id     VARCHAR(64)  NOT NULL REFERENCES scan_history(id) ON DELETE CASCADE,
+    path        TEXT         NOT NULL,
+    filename    VARCHAR(255) NOT NULL,
+    split       VARCHAR(32)  NOT NULL DEFAULT '',
+    label       VARCHAR(255) NOT NULL DEFAULT '',
+    status      VARCHAR(16)  NOT NULL CHECK (status IN ('kept', 'removed', 'conflict', 'corrupt')),
+    is_blank    BOOLEAN      NOT NULL DEFAULT FALSE,
+    is_tiny     BOOLEAN      NOT NULL DEFAULT FALSE,
+    has_issue   BOOLEAN      NOT NULL DEFAULT FALSE,
+    width       INTEGER      NOT NULL DEFAULT 0 CHECK (width >= 0),
+    height      INTEGER      NOT NULL DEFAULT 0 CHECK (height >= 0),
+    size_bytes  BIGINT       NOT NULL DEFAULT 0 CHECK (size_bytes >= 0),
+    group_id    INTEGER,
+    kept_path   TEXT,
+    reason      TEXT         NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_gallery_scan_status ON scan_gallery_items (scan_id, status, id);
+CREATE INDEX IF NOT EXISTS idx_gallery_scan_split  ON scan_gallery_items (scan_id, split, status);
+CREATE INDEX IF NOT EXISTS idx_gallery_scan_fname  ON scan_gallery_items (scan_id, filename);
+
 CREATE TABLE IF NOT EXISTS scan_label_diagnostics (
     scan_id                VARCHAR(64) PRIMARY KEY REFERENCES scan_history(id) ON DELETE CASCADE,
     label_files            INTEGER     NOT NULL DEFAULT 0 CHECK (label_files >= 0),
@@ -294,6 +316,34 @@ CREATE TABLE IF NOT EXISTS post_comments (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS post_media (
+    id         VARCHAR(64) PRIMARY KEY,
+    post_id    VARCHAR(64) NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    media_url  TEXT        NOT NULL,
+    caption    TEXT        NOT NULL DEFAULT '',
+    sort_order INTEGER     NOT NULL DEFAULT 0 CHECK (sort_order >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS post_tags (
+    post_id VARCHAR(64) NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    tag     VARCHAR(64) NOT NULL,
+    PRIMARY KEY (post_id, tag)
+);
+
+CREATE TABLE IF NOT EXISTS post_likes (
+    user_id    VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    post_id    VARCHAR(64) NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, post_id)
+);
+
+CREATE TABLE IF NOT EXISTS saved_posts (
+    user_id  VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    post_id  VARCHAR(64) NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, post_id)
+);
+
 CREATE TABLE IF NOT EXISTS cleaning_presets (
     id              VARCHAR(64)  PRIMARY KEY,
     author_id       VARCHAR(64)  REFERENCES users(id) ON DELETE SET NULL,
@@ -343,6 +393,57 @@ CREATE TABLE IF NOT EXISTS user_activity_daily (
     PRIMARY KEY (user_id, activity_date)
 );
 
+CREATE TABLE IF NOT EXISTS user_skills (
+    user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    skill   VARCHAR(80) NOT NULL,
+    PRIMARY KEY (user_id, skill)
+);
+
+CREATE TABLE IF NOT EXISTS user_follows (
+    follower_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    followee_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (follower_id, followee_id),
+    CHECK (follower_id <> followee_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_pinned_items (
+    id          VARCHAR(64)  PRIMARY KEY,
+    user_id     VARCHAR(64)  NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    dataset_id  VARCHAR(64)  REFERENCES datasets(id) ON DELETE SET NULL,
+    title       VARCHAR(160) NOT NULL,
+    description TEXT         NOT NULL DEFAULT '',
+    visibility  VARCHAR(16)  NOT NULL DEFAULT 'Public'
+                CHECK (visibility IN ('Public', 'Internal', 'Private')),
+    forked_from VARCHAR(160),
+    tag_label   VARCHAR(64)  NOT NULL DEFAULT 'YOLO',
+    dot_color   VARCHAR(48)  NOT NULL DEFAULT 'bg-orange-500',
+    target_url  TEXT,
+    sort_order  INTEGER      NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS user_social_links (
+    id         VARCHAR(64)  PRIMARY KEY,
+    user_id    VARCHAR(64)  NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    platform   VARCHAR(24)  NOT NULL
+               CHECK (platform IN ('github', 'orcid', 'facebook', 'linkedin', 'scholar', 'kaggle', 'website')),
+    label      VARCHAR(120) NOT NULL,
+    url        TEXT         NOT NULL,
+    sort_order INTEGER      NOT NULL DEFAULT 0 CHECK (sort_order >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS user_activity_summary (
+    user_id       VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    year          SMALLINT    NOT NULL CHECK (year BETWEEN 2000 AND 2200),
+    scans_total   INTEGER     NOT NULL DEFAULT 0 CHECK (scans_total >= 0),
+    dedup_total   INTEGER     NOT NULL DEFAULT 0 CHECK (dedup_total >= 0),
+    reviews_total INTEGER     NOT NULL DEFAULT 0 CHECK (reviews_total >= 0),
+    posts_total   INTEGER     NOT NULL DEFAULT 0 CHECK (posts_total >= 0),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, year)
+);
+
 CREATE TABLE IF NOT EXISTS achievements (
     id          VARCHAR(64)  PRIMARY KEY,
     title       VARCHAR(120) NOT NULL,
@@ -367,14 +468,24 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user_expires   ON user_sessions (user_id
 CREATE INDEX IF NOT EXISTS idx_datasets_public_feed    ON datasets (updated_at DESC, id DESC)
     WHERE visibility = 'public';
 CREATE INDEX IF NOT EXISTS idx_datasets_owner          ON datasets (owner_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dataset_access_user     ON dataset_access (user_id, dataset_id);
+CREATE INDEX IF NOT EXISTS idx_datasets_format         ON datasets (format);
+CREATE INDEX IF NOT EXISTS idx_dataset_tags_tag        ON dataset_tags (tag);
 -- Index hỗ trợ range scan SARGable trên occurred_at (không bọc hàm)
 CREATE INDEX IF NOT EXISTS idx_dataset_events_range    ON dataset_events (occurred_at, event_type, dataset_id);
 CREATE INDEX IF NOT EXISTS idx_scan_history_user_date  ON scan_history (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_scan_findings_scan      ON scan_health_findings (scan_id, severity);
 CREATE INDEX IF NOT EXISTS idx_quarantine_user_status  ON quarantine_entries (user_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor        ON audit_logs (actor_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_unread    ON notifications (user_id, created_at DESC)
     WHERE is_read = FALSE;
 CREATE INDEX IF NOT EXISTS idx_posts_public_feed       ON posts (created_at DESC, id DESC)
     WHERE status = 'published' AND visibility = 'public';
+CREATE INDEX IF NOT EXISTS idx_post_tags_tag           ON post_tags (tag);
+CREATE INDEX IF NOT EXISTS idx_user_follows_followee   ON user_follows (followee_id);
+CREATE INDEX IF NOT EXISTS idx_pinned_items_user       ON user_pinned_items (user_id, sort_order ASC);
+CREATE INDEX IF NOT EXISTS idx_user_skills_skill       ON user_skills (skill);
+CREATE INDEX IF NOT EXISTS idx_social_links_user       ON user_social_links (user_id, sort_order ASC);
 
 -- ---------------------------------------------------------------------
 -- 8. METADATA THAM CHIẾU (RBAC, HUY HIỆU, PRESET CHUẨN)
@@ -400,9 +511,38 @@ INSERT INTO permissions (code, module, description) VALUES
     ('system:settings',    'system',     'Thay đổi cấu hình hệ thống & xem audit log')
 ON CONFLICT (code) DO NOTHING;
 
+INSERT INTO role_permissions (role_id, permission_code) VALUES
+    ('user', 'dataset:view'),
+    ('user', 'dataset:create'),
+    ('user', 'dataset:scan'),
+    ('user', 'dataset:edit_own'),
+    ('user', 'quarantine:apply'),
+    ('user', 'quarantine:restore'),
+    ('user', 'community:publish'),
+    ('moderator', 'dataset:view'),
+    ('moderator', 'dataset:create'),
+    ('moderator', 'dataset:scan'),
+    ('moderator', 'dataset:edit_own'),
+    ('moderator', 'dataset:edit_any'),
+    ('moderator', 'quarantine:apply'),
+    ('moderator', 'quarantine:restore'),
+    ('moderator', 'community:publish'),
+    ('moderator', 'community:moderate')
+ON CONFLICT DO NOTHING;
+
 INSERT INTO role_permissions (role_id, permission_code)
 SELECT 'admin', code FROM permissions
 ON CONFLICT DO NOTHING;
+
+INSERT INTO achievements (id, title, description, icon_name, badge_color) VALUES
+    ('dry-run-safe',     'Dry-run Safe',             'Hoàn thành phiên quét kiểm tra an toàn trước khi quarantine.', 'shield-check',     'from-orange-500 to-amber-400'),
+    ('clean-streak',     'Clean Streak',             'Duy trì hoạt động làm sạch dataset nhiều ngày liên tiếp.',    'sparkles',         'from-amber-400 to-yellow-300'),
+    ('contributor',      'Contributor',              'Đóng góp dataset hoặc preset cấu hình cho Cộng đồng.',         'award',            'from-orange-600 to-rose-400'),
+    ('dataset-pioneer',  'Người tiên phong Dataset', 'Chia sẻ bộ dữ liệu sạch, đầy đủ giấy phép lên Cộng đồng.',     'database',         'from-orange-500 to-orange-300'),
+    ('community-mentor', 'Cố vấn Cộng đồng',         'Viết hướng dẫn, chia sẻ preset và hỗ trợ thành viên.',         'heart-handshake',  'from-amber-500 to-orange-400'),
+    ('label-guardian',   'Người giữ chuẩn nhãn',     'Rà soát và xử lý chính xác các nhóm xung đột nhãn.',           'check-circle',     'from-emerald-500 to-teal-400'),
+    ('open-source-hero', 'Cống hiến mã nguồn mở',    'Đóng góp mã nguồn, benchmark hoặc báo lỗi cho VisionCleanse.',  'git-pull-request', 'from-rose-500 to-orange-400')
+ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO cleaning_presets
     (id, author_id, title, tag, phash_threshold, dhash_threshold, near_mode, hash_algo, min_size, yolo_enabled, charts_enabled, is_public, sort_order)
